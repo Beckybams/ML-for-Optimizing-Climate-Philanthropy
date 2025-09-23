@@ -1,0 +1,252 @@
+"""
+ML-for-Optimizing-Climate-Philanthropy.py
+
+A single-file end-to-end example that:
+1. Generates synthetic project-level data for climate philanthropy.
+2. Trains a regression model to predict impact (e.g., metric tons CO2e avoided) or impact-per-dollar.
+3. Uses model predictions together with a 0/1 knapsack solver (dynamic programming) to select the best portfolio under a budget constraint.
+4. Exports results to CSV/Excel and shows basic evaluation.
+
+Requirements:
+- Python 3.8+
+- numpy, pandas, scikit-learn
+- (optional) openpyxl if you want Excel output
+
+How to run:
+$ pip install numpy pandas scikit-learn openpyxl
+$ python ML-for-Optimizing-Climate-Philanthropy.py
+
+This file is intentionally written for clarity and education — adapt the feature set, model, and optimization to your real data and constraints.
+"""
+
+import random
+from typing import Tuple, List
+import numpy as np
+import pandas as pd
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import mean_squared_error, r2_score
+import joblib
+
+# -----------------------------
+# 1) Synthetic data generation
+# -----------------------------
+
+def generate_synthetic_projects(n_projects: int = 1000, random_state: int = 42) -> pd.DataFrame:
+    """Generate synthetic dataset of climate philanthropy projects.
+
+    Columns:
+      - project_id
+      - region (categorical)
+      - sector (categorical)
+      - cost_usd (float)
+      - baseline_emissions (tCO2e)
+      - expected_reduction_pct (0-1)
+      - risk_score (0-1) higher is riskier (reduces realized impact)
+      - co_benefits_score (0-1)
+      - org_capacity (0-1)
+      - time_to_impact_years (int)
+      - realized_impact_tco2e (target) = cost-effectiveness * cost factor * noise
+    """
+    rng = np.random.RandomState(random_state)
+
+    regions = ['Sub-Saharan Africa', 'South Asia', 'Southeast Asia', 'Latin America', 'Europe', 'North America']
+    sectors = ['renewables', 'cookstoves', 'reforestation', 'efficient_irrigation', 'waste_management', 'policy']
+
+    data = []
+    for i in range(n_projects):
+        region = rng.choice(regions)
+        sector = rng.choice(sectors)
+
+        # Cost: depends on sector and region
+        base_cost = {
+            'renewables': 500000,
+            'cookstoves': 20000,
+            'reforestation': 80000,
+            'efficient_irrigation': 120000,
+            'waste_management': 250000,
+            'policy': 100000
+        }[sector]
+        region_multiplier = {
+            'Sub-Saharan Africa': 0.9,
+            'South Asia': 0.85,
+            'Southeast Asia': 0.9,
+            'Latin America': 1.0,
+            'Europe': 1.6,
+            'North America': 1.8
+        }[region]
+        cost_usd = rng.lognormal(mean=np.log(base_cost*region_multiplier), sigma=0.6)
+
+        baseline_emissions = rng.uniform(100, 100000)  # tCO2e baseline
+        expected_reduction_pct = np.clip(rng.beta(2, 5) + (0.05 if sector == 'reforestation' else 0), 0.01, 0.95)
+        risk_score = rng.beta(2, 2)
+        co_benefits_score = rng.beta(2, 3)
+        org_capacity = rng.beta(3, 2)
+        time_to_impact_years = rng.randint(1, 6)
+
+        # True underlying impact: baseline_emissions * expected_reduction_pct * (1 - risk_adjust) * org_capacity factor
+        # Also scale with cost effectiveness: higher-cost projects often scale differently
+        cost_effectiveness = (1000.0 / (1e3 + cost_usd**0.5)) + rng.normal(0, 0.01)
+        raw_impact = baseline_emissions * expected_reduction_pct * (1 - 0.7 * risk_score) * (0.5 + org_capacity) * cost_effectiveness
+
+        # Scale and add noise
+        realized_impact_tco2e = max(0.0, raw_impact * rng.lognormal(mean=0, sigma=0.3))
+
+        data.append({
+            'project_id': f'P{i:05d}',
+            'region': region,
+            'sector': sector,
+            'cost_usd': cost_usd,
+            'baseline_emissions': baseline_emissions,
+            'expected_reduction_pct': expected_reduction_pct,
+            'risk_score': risk_score,
+            'co_benefits_score': co_benefits_score,
+            'org_capacity': org_capacity,
+            'time_to_impact_years': time_to_impact_years,
+            'realized_impact_tco2e': realized_impact_tco2e
+        })
+
+    df = pd.DataFrame(data)
+    # Create a few engineered features
+    df['impact_per_100k'] = df['realized_impact_tco2e'] / (df['cost_usd'] / 100000 + 1e-9)
+    df['log_cost'] = np.log1p(df['cost_usd'])
+    return df
+
+
+# -----------------------------
+# 2) Model training
+# -----------------------------
+
+def prepare_features(df: pd.DataFrame) -> Tuple[pd.DataFrame, pd.Series]:
+    df2 = df.copy()
+    # One-hot encode categorical features (region, sector)
+    df2 = pd.get_dummies(df2, columns=['region', 'sector'], drop_first=True)
+
+    feature_cols = [c for c in df2.columns if c not in ['project_id', 'realized_impact_tco2e', 'impact_per_100k']]
+    X = df2[feature_cols]
+    y = df2['realized_impact_tco2e']
+    return X, y
+
+
+def train_model(X: pd.DataFrame, y: pd.Series, random_state: int = 42) -> RandomForestRegressor:
+    model = RandomForestRegressor(n_estimators=200, max_depth=12, random_state=random_state, n_jobs=-1)
+    model.fit(X, y)
+    return model
+
+
+# -----------------------------
+# 3) Portfolio optimization (0/1 knapsack dynamic programming)
+# -----------------------------
+
+def knapsack_dp(costs: List[int], values: List[float], budget: int) -> Tuple[float, List[int]]:
+    """Simple 0/1 knapsack dynamic programming where costs are assumed integer (USD units: we'll scale).
+    Returns (best_value, list_of_selected_indices)
+    """
+    n = len(costs)
+    # DP table: only keep two rows for memory
+    dp = [0.0] * (budget + 1)
+    keep = [[False] * (budget + 1) for _ in range(n)]
+
+    for i in range(n):
+        c = costs[i]
+        v = values[i]
+        # iterate capacities descending
+        for w in range(budget, c - 1, -1):
+            if dp[w - c] + v > dp[w]:
+                dp[w] = dp[w - c] + v
+                keep[i][w] = True
+
+    # reconstruct
+    w = budget
+    selected = []
+    for i in range(n - 1, -1, -1):
+        if w >= 0 and keep[i][w]:
+            selected.append(i)
+            w -= costs[i]
+    selected.reverse()
+    return dp[budget], selected
+
+
+def select_portfolio_by_model(df_candidates: pd.DataFrame, model, budget_usd: float, cost_scale: int = 1000) -> pd.DataFrame:
+    """Use model predictions (predicted realized impact) and run integer knapsack.
+
+    cost_scale: scale costs down to integers for DP (e.g., 1000 means 1 unit = $1,000)
+    """
+    dfc = df_candidates.copy()
+    Xc, _ = prepare_features(dfc.assign(realized_impact_tco2e=0))  # target placeholder
+    preds = model.predict(Xc)
+    dfc['pred_realized_impact_tco2e'] = preds
+    # compute value per project
+    dfc['value'] = dfc['pred_realized_impact_tco2e']
+
+    # scale costs to integer units
+    dfc['cost_unit'] = (dfc['cost_usd'] / cost_scale).astype(int).clip(lower=1)
+    int_costs = dfc['cost_unit'].tolist()
+    values = dfc['value'].tolist()
+
+    budget_units = int(budget_usd / cost_scale)
+    budget_units = max(1, budget_units)
+
+    best_val, selected_indices = knapsack_dp(int_costs, values, budget_units)
+
+    selected_df = dfc.iloc[selected_indices].copy()
+    selected_df['selected'] = True
+    return selected_df.sort_values(by='pred_realized_impact_tco2e', ascending=False)
+
+
+# -----------------------------
+# 4) Putting it all together
+# -----------------------------
+
+def main():
+    # 1) generate data
+    df = generate_synthetic_projects(n_projects=1500)
+    print('\nGenerated synthetic dataset:')
+    print(df.head())
+
+    # 2) prepare features and split
+    X, y = prepare_features(df)
+    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+
+    # 3) train model
+    print('\nTraining model...')
+    model = train_model(X_train, y_train)
+
+    # 4) evaluate
+    y_pred = model.predict(X_test)
+    mse = mean_squared_error(y_test, y_pred)
+    r2 = r2_score(y_test, y_pred)
+    print(f'Validation MSE: {mse:.2f}, R2: {r2:.3f}')
+
+    # Save model
+    joblib.dump(model, 'rf_climate_philanthropy.joblib')
+    print('Model saved to rf_climate_philanthropy.joblib')
+
+    # 5) pretend we have a candidate pipeline of projects (new projects). We'll re-use portion of df as candidates
+    df_candidates = df.sample(200, random_state=7).reset_index(drop=True)
+    budget_usd = 5_000_000  # example budget
+    print(f'Running portfolio selection under budget ${budget_usd:,.0f}...')
+
+    selected = select_portfolio_by_model(df_candidates, model, budget_usd, cost_scale=5000)
+
+    total_cost = selected['cost_usd'].sum()
+    total_pred_impact = selected['pred_realized_impact_tco2e'].sum()
+
+    print(f'Selected {len(selected)} projects, total cost ${total_cost:,.0f}, predicted impact {total_pred_impact:,.1f} tCO2e')
+
+    # Export
+    out_df = selected[['project_id','region','sector','cost_usd','pred_realized_impact_tco2e','value','cost_unit']]
+    out_df.to_csv('selected_portfolio.csv', index=False)
+    try:
+        out_df.to_excel('selected_portfolio.xlsx', index=False)
+        print('Exported selected_portfolio.xlsx and selected_portfolio.csv')
+    except Exception:
+        print('Exported selected_portfolio.csv (xlsx optional dependency missing)')
+
+    # Show top 10
+    print('\nTop selected projects:')
+    print(out_df.head(10).to_string(index=False))
+
+
+if __name__ == '__main__':
+    main()

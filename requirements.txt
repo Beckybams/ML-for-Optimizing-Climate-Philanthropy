@@ -1,0 +1,7 @@
+# Versions verified with Python 3.11/3.12-compatible releases.
+numpy==2.3.5
+pandas==2.2.3
+scipy==1.17.0
+scikit-learn==1.8.0
+joblib==1.5.3
+openpyxl==3.1.5

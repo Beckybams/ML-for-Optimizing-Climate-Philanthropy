@@ -1,0 +1,66 @@
+{
+  "data_mode": "synthetic_simulation",
+  "seed": 42,
+  "history_rows": 1500,
+  "training_rows": 900,
+  "calibration_rows": 300,
+  "holdout_rows": 300,
+  "interval_radius_tco2e": 5195.624422105166,
+  "allocation_objective": "expected",
+  "candidate_rows": 200,
+  "budget_usd": 5000000,
+  "constraints": {
+    "max_risk": 1.0,
+    "max_region_budget_share": 1.0,
+    "priority_regions": [],
+    "min_priority_spend_share": 0.0,
+    "max_years": null
+  },
+  "holdout_metrics": {
+    "mean_baseline": {
+      "mae_tco2e": 6126.240082346456,
+      "rmse_tco2e": 8334.522918094488,
+      "r2": -0.0020384634705890026
+    },
+    "ridge_baseline": {
+      "mae_tco2e": 2943.2232608140816,
+      "rmse_tco2e": 4398.304719248222,
+      "r2": 0.7209426080894985
+    },
+    "random_forest": {
+      "mae_tco2e": 2351.3027144128278,
+      "rmse_tco2e": 3921.399843585065,
+      "r2": 0.7781777243181383,
+      "interval_90pct_empirical_coverage": 0.8766666666666667
+    }
+  },
+  "model_portfolio": {
+    "projects": 65,
+    "cost_usd": 4996751.77,
+    "budget_utilization": 0.9993503539999999,
+    "predicted_impact_tco2e": 991843.7061317844,
+    "realized_impact_tco2e": 990338.0649241321
+  },
+  "heuristic_portfolio": {
+    "projects": 63,
+    "cost_usd": 4997602.23,
+    "budget_utilization": 0.9995204460000001,
+    "predicted_impact_tco2e": 982997.2749331781,
+    "realized_impact_tco2e": 956917.6985408651
+  },
+  "candidate_prediction_metrics": {
+    "mae_tco2e": 2745.324876086487,
+    "rmse_tco2e": 5021.46928713905,
+    "r2": 0.729357973595851,
+    "interval_90pct_empirical_coverage": 0.85
+  },
+  "oracle_portfolio": {
+    "projects": 67,
+    "cost_usd": 4998568.65,
+    "budget_utilization": 0.9997137300000001,
+    "predicted_impact_tco2e": 978209.870664724,
+    "realized_impact_tco2e": 1043362.9306148282
+  },
+  "portfolio_regret_tco2e": 53024.86569069617,
+  "relative_regret": 0.05082111328169376
+}

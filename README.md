@@ -1,6 +1,6 @@
 # ML for Optimizing Climate Philanthropy
 
-**Research and educational prototype — not a validated grant recommendation system.**
+**Research and educational prototype**
 
 Predict project-level mitigation outcomes with a Random Forest, then select a
 binary grant portfolio that maximizes predicted impact subject to a strict
